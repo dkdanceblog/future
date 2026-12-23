@@ -367,8 +367,9 @@ main{
     return PRED[lastShown];
   }
   const TG = window.Telegram && window.Telegram.WebApp;
-  let hapAt = 0;
+  let hapAt = 0, vibUntil = 0;     // the phone's own buzz must not be read as a shake
   const vibrate = p => {
+    vibUntil = performance.now() + (Array.isArray(p) ? p.reduce((a, b) => a + b, 0) : (p || 0)) + 260;
     try { navigator.vibrate && navigator.vibrate(p); } catch (e) {}
     try {                                              // inside Telegram the phone buzzes through its own haptics
       if (TG && TG.HapticFeedback && TG.initData){
@@ -486,6 +487,7 @@ main{
   function onMotion(e){
     const a = e.accelerationIncludingGravity;
     if (!a || a.x == null) return;
+    if (performance.now() < vibUntil){ lastAcc = null; return; }
     if (!motionLive){ motionLive = true; if (state === 'idle') setText(hint(), true, false); }
     const x = a.x || 0, y = a.y || 0, z = a.z || 0;
     // the unit of the sensor differs between phones and apps: measure the jolt against gravity, so 9.8 means "one g" everywhere
@@ -1152,7 +1154,7 @@ main{
       power += (tgt - power) * .18;
       E = .55 + 1.75 * power; lastInput = now;
       if (state !== 'shaking') beginShaking();
-      if (tick % Math.round(16 - 8 * power) === 0) vibrate(Math.round(10 + 18 * power));
+      if (!mot && tick % Math.round(16 - 8 * power) === 0) vibrate(Math.round(10 + 18 * power));   // while shaking the phone itself: no buzz, it would shake the sensor
       if (tick % Math.round(12 - 7 * power) === 0 && Math.random() < .8) sfxJingle(power);
     } else if (wasHeld){
       if (state === 'shaking'){ state = 'settling'; settleAt = now + 900; }
