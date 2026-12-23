@@ -367,18 +367,6 @@ main{
     return PRED[lastShown];
   }
   const TG = window.Telegram && window.Telegram.WebApp;
-  let hapAt = 0, vibUntil = 0;     // the phone's own buzz must not be read as a shake
-  const vibrate = p => {
-    vibAt0 = performance.now(); vibUntil = vibAt0 + (Array.isArray(p) ? p.reduce((a, b) => a + b, 0) : (p || 0)) + 260;
-    try { navigator.vibrate && navigator.vibrate(p); } catch (e) {}
-    try {                                              // inside Telegram the phone buzzes through its own haptics
-      if (TG && TG.HapticFeedback && TG.initData){
-        const n = performance.now(); if (n - hapAt < 35) return; hapAt = n;
-        const big = Array.isArray(p) ? p[0] : p;
-        TG.HapticFeedback.impactOccurred(big >= 60 ? 'heavy' : big >= 20 ? 'medium' : 'light');
-      }
-    } catch (e) {}
-  };
 
   /* ---------- State ---------- */
   let E = 0, tick = 0, state = 'idle', lastInput = 0, settleAt = 0, current = '';
@@ -397,7 +385,6 @@ main{
     document.querySelector('.dialog').classList.remove('gone');
     setText('Снег кружится…', true, false);
     askEl.className = 'wait';
-    vibrate([20, 30, 20]);
   }
   function reveal(){
     state = 'revealed';
@@ -409,7 +396,6 @@ main{
     askEl.className = ''; void askEl.offsetWidth; askEl.className = 'on';
     spinPhase = 0;                                     // the little guy does a happy turn
     sfxReveal();
-    vibrate([70, 45, 28]);                             // a firm knock, then it fades
     if (!reduce){ jv = .0112; jy = 0; }               // and the little guy hops
     if (typeof showWord === 'function') showWord(KEYS[lastShown]);
   }
@@ -483,42 +469,43 @@ main{
   }
 
   /* Phone shake: a few hard jolts in a row count as shaking, and it stops when the movement stops. */
-  let motionOn = false, lastAcc = null, gravEma = 0, noiseEma = 0, lastSrc = '', joltAt = 0, motionSince = 0, motionLockUntil = 0, vibAt0 = 0;
+  // Works on the LENGTH of the acceleration vector: at rest it is steady however the phone is turned or whichever sign the app uses.
+  // A shake is several separate jolts in a row. The sensor is armed only after the phone has been calm, so noise can never start it.
+  let motionOn = false, lastSrc = '', base = 0, armed = false, calmSince = 0, high = false, motionSince = 0;
+  function disarm(){ armed = false; calmSince = 0; shakeStreak = 0; high = false; motionSince = 0; }
   function onMotion(e, src){
     const a = e.accelerationIncludingGravity;
-    if (!a || a.x == null) return;
+    if (!a || a.x == null || !started) return;
     const n = performance.now();
-    if (!started || n < startedAt + 700) return;       // nothing counts before the first tap, or right after it
-    if (src !== lastSrc){ lastSrc = src; lastAcc = null; }   // two sensors never get mixed into one reading
-    if (n < vibUntil){                                  // our own buzz: ignore it, and do not let it end a real shake
-      lastAcc = null;
-      if (shakeStreak >= 3 && vibAt0 - joltAt < 300) motionAt = n;
+    if (src !== lastSrc){ lastSrc = src; base = 0; disarm(); }
+    let m = Math.hypot(a.x || 0, a.y || 0, a.z || 0);
+    if (!base) base = m;
+    const unit = base > .5 && base < 2 ? 9.81 : 1;      // a few apps report in g instead of m/s2
+    const dev = Math.abs(m - base) * unit;
+    base += (m - base) * .02;
+    if (!armed){
+      if (dev > 4) calmSince = 0;
+      else if (!calmSince) calmSince = n;
+      else if (n - calmSince > 500){ armed = true; if (!motionLive){ motionLive = true; if (state === 'idle') setText(hint(), true, false); } }
       return;
     }
-    if (!motionLive){ motionLive = true; if (state === 'idle') setText(hint(), true, false); }
-    const x = a.x || 0, y = a.y || 0, z = a.z || 0;
-    // the unit of the sensor differs between phones and apps: measure the jolt against gravity, so 9.8 means "one g" everywhere
-    const gmag = Math.hypot(x, y, z);
-    if (gmag > 0.05) gravEma = gravEma ? gravEma * .98 + gmag * .02 : gmag;
-    const scale = gravEma > .05 ? 9.81 / gravEma : 1;
-    if (lastAcc){
-      const d = (Math.abs(x - lastAcc.x) + Math.abs(y - lastAcc.y) + Math.abs(z - lastAcc.z)) * scale;
-      // a sensor that is constantly noisy raises its own bar, so the globe does not shake by itself
-      const thr = Math.max(18, noiseEma * 3);
-      noiseEma += .004 * (Math.min(d, thr) - noiseEma);
-      if (d > thr){
-        if (n < motionLockUntil){ motionLockUntil = n + 1500; shakeStreak = 0; }   // locked: only a quiet phone unlocks it
-        else { shakeStreak = (n - motionAt < 260) ? shakeStreak + 1 : 1; motionAt = n; joltAt = n; motionPower = Math.max(motionPower, Math.min(1, .25 + (d - thr) / 50)); }
-      }
-    }
-    lastAcc = {x, y, z};
+    if (!high && dev > 7){
+      high = true;
+      shakeStreak = n - motionAt < 500 ? shakeStreak + 1 : 1; motionAt = n;
+      motionPower = Math.max(motionPower, Math.min(1, .35 + (dev - 7) / 25));
+    } else if (high && dev < 4) high = false;
   }
   const motionActive = now => {
-    const on = shakeStreak >= 3 && now - motionAt < 380 && now >= motionLockUntil;
-    if (on){ if (!motionSince) motionSince = now; if (now - motionSince > 7000){ motionLockUntil = now + 1500; motionSince = 0; shakeStreak = 0; return false; } }
-    else motionSince = 0;
-    return on;
+    const on = armed && shakeStreak >= 3 && now - motionAt < 450;
+    if (!on){ motionSince = 0; return false; }
+    if (!motionSince) motionSince = now;
+    if (now - motionSince > 8000){ disarm(); return false; }   // nobody shakes this long: wait for a calm phone
+    return true;
   };
+  // a finger lifted outside the page must not leave the globe held
+  const letGo = () => { gripDown = false; dragTX = dragTY = 0; if (btnDown){ btnDown = false; release(); } canvas.classList.remove('held'); shakeBtn.classList.remove('held'); };
+  addEventListener('blur', letGo);
+  document.addEventListener('visibilitychange', () => { if (document.hidden){ letGo(); disarm(); } });
   function listenMotion(){ if (!motionOn){ window.addEventListener('devicemotion', ev => { if (!tgMotion) onMotion(ev, 'dm'); }); motionOn = true; } }
   const needsPermission = !!(window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function');
   if (window.DeviceMotionEvent){
@@ -543,7 +530,7 @@ main{
     if (needsPermission && coarse){                   // iPhone: this tap is the moment to ask for the motion sensor
       try { DeviceMotionEvent.requestPermission().then(r => { if (r === 'granted'){ listenMotion(); sensorBtn.hidden = true; } }).catch(() => {}); } catch (e) {}
     }
-    audio(); sfxStart(); vibrate(30);
+    audio(); sfxStart();
     appEl.inert = false; appEl.removeAttribute('inert');
     startEl.classList.add('go');
     setTimeout(() => { startEl.hidden = true; shakeBtn.focus({preventScroll:true}); }, reduce ? 260 : 700);
@@ -1053,7 +1040,7 @@ main{
       pulseNow = 0;
       for (let li = 0; li < wordLines; li++){
         const tl = li * 26 + 22 + 8 + 54;
-        if (wt === tl){ sfxChime(li); vibrate(9); }
+        if (wt === tl){ sfxChime(li); }
         if (wt >= tl) pulse = Math.max(pulse, Math.exp(-(wt - tl) / 14));
       }
       pulseNow = pulse;
@@ -1169,12 +1156,11 @@ main{
       power += (tgt - power) * .18;
       E = .55 + 1.75 * power; lastInput = now;
       if (state !== 'shaking') beginShaking();
-      if (mot ? (tick % 30 === 0) : (tick % Math.round(16 - 8 * power) === 0)) vibrate(Math.round(10 + 18 * power));   // phone shake: a gentle pulse every half second, far apart from the sensor reading
       if (tick % Math.round(12 - 7 * power) === 0 && Math.random() < .8) sfxJingle(power);
     } else if (wasHeld){
       if (state === 'shaking'){ state = 'settling'; settleAt = now + 900; }
       E = Math.min(E, .9);
-      sfxRelease(); vibrate(28);
+      sfxRelease();
     }
     wasHeld = h;
 
@@ -1206,7 +1192,7 @@ main{
       jv -= .0009; jy += jv;
       if (jy <= 0){
         jy = 0;
-        if (jv < -.004){ sq = Math.min(.12, -jv * 9); nodV = -jv * 5; vibrate(14); jv = -jv * .4; } else jv = 0;
+        if (jv < -.004){ sq = Math.min(.12, -jv * 9); nodV = -jv * 5; jv = -jv * .4; } else jv = 0;
       }
     }
     sq *= .86;
