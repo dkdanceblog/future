@@ -482,15 +482,22 @@ main{
   }
 
   /* Phone shake: a few hard jolts in a row count as shaking, and it stops when the movement stops. */
-  let motionOn = false, lastAcc = null;
+  let motionOn = false, lastAcc = null, gravEma = 0, noiseEma = 0;
   function onMotion(e){
     const a = e.accelerationIncludingGravity;
     if (!a || a.x == null) return;
     if (!motionLive){ motionLive = true; if (state === 'idle') setText(hint(), true, false); }
     const x = a.x || 0, y = a.y || 0, z = a.z || 0;
+    // the unit of the sensor differs between phones and apps: measure the jolt against gravity, so 9.8 means "one g" everywhere
+    const gmag = Math.hypot(x, y, z);
+    if (gmag > 0.05) gravEma = gravEma ? gravEma * .98 + gmag * .02 : gmag;
+    const scale = gravEma > .05 ? 9.81 / gravEma : 1;
     if (lastAcc){
-      const d = Math.abs(x - lastAcc.x) + Math.abs(y - lastAcc.y) + Math.abs(z - lastAcc.z);
-      if (d > 18){ const n = performance.now(); shakeStreak = (n - motionAt < 260) ? shakeStreak + 1 : 1; motionAt = n; motionPower = Math.max(motionPower, Math.min(1, .25 + (d - 18) / 50)); }
+      const d = (Math.abs(x - lastAcc.x) + Math.abs(y - lastAcc.y) + Math.abs(z - lastAcc.z)) * scale;
+      // a sensor that is constantly noisy raises its own bar, so the globe does not shake by itself
+      const thr = Math.max(18, noiseEma * 3);
+      noiseEma += .004 * (Math.min(d, thr) - noiseEma);
+      if (d > thr){ const n = performance.now(); shakeStreak = (n - motionAt < 260) ? shakeStreak + 1 : 1; motionAt = n; motionPower = Math.max(motionPower, Math.min(1, .25 + (d - thr) / 50)); }
     }
     lastAcc = {x, y, z};
   }
