@@ -369,7 +369,7 @@ main{
   const TG = window.Telegram && window.Telegram.WebApp;
   let hapAt = 0, vibUntil = 0;     // the phone's own buzz must not be read as a shake
   const vibrate = p => {
-    vibUntil = performance.now() + (Array.isArray(p) ? p.reduce((a, b) => a + b, 0) : (p || 0)) + 260;
+    vibAt0 = performance.now(); vibUntil = vibAt0 + (Array.isArray(p) ? p.reduce((a, b) => a + b, 0) : (p || 0)) + 260;
     try { navigator.vibrate && navigator.vibrate(p); } catch (e) {}
     try {                                              // inside Telegram the phone buzzes through its own haptics
       if (TG && TG.HapticFeedback && TG.initData){
@@ -474,7 +474,7 @@ main{
     try { TG.requestFullscreen && TG.isVersionAtLeast('8.0') && !TG.isFullscreen && /android|iphone|ipad/i.test(navigator.userAgent) && TG.requestFullscreen(); } catch (e) {}
     try {
       if (TG.Accelerometer && TG.isVersionAtLeast('8.0')){
-        TG.onEvent('accelerometerChanged', () => { const a = TG.Accelerometer; tgMotion = true; onMotion({accelerationIncludingGravity: {x: a.x, y: a.y, z: a.z}}); });
+        TG.onEvent('accelerometerChanged', () => { const a = TG.Accelerometer; tgMotion = true; onMotion({accelerationIncludingGravity: {x: a.x, y: a.y, z: a.z}}, 'tg'); });
         TG.onEvent('accelerometerFailed', () => { tgMotion = false; });
         TG.Accelerometer.start({refresh_rate: 20});
         document.addEventListener('visibilitychange', () => { try { document.hidden ? TG.Accelerometer.stop() : TG.Accelerometer.start({refresh_rate: 20}); } catch (e) {} });
@@ -483,11 +483,18 @@ main{
   }
 
   /* Phone shake: a few hard jolts in a row count as shaking, and it stops when the movement stops. */
-  let motionOn = false, lastAcc = null, gravEma = 0, noiseEma = 0;
-  function onMotion(e){
+  let motionOn = false, lastAcc = null, gravEma = 0, noiseEma = 0, lastSrc = '', joltAt = 0, motionSince = 0, motionLockUntil = 0, vibAt0 = 0;
+  function onMotion(e, src){
     const a = e.accelerationIncludingGravity;
     if (!a || a.x == null) return;
-    if (performance.now() < vibUntil){ lastAcc = null; return; }
+    const n = performance.now();
+    if (!started || n < startedAt + 700) return;       // nothing counts before the first tap, or right after it
+    if (src !== lastSrc){ lastSrc = src; lastAcc = null; }   // two sensors never get mixed into one reading
+    if (n < vibUntil){                                  // our own buzz: ignore it, and do not let it end a real shake
+      lastAcc = null;
+      if (shakeStreak >= 3 && vibAt0 - joltAt < 300) motionAt = n;
+      return;
+    }
     if (!motionLive){ motionLive = true; if (state === 'idle') setText(hint(), true, false); }
     const x = a.x || 0, y = a.y || 0, z = a.z || 0;
     // the unit of the sensor differs between phones and apps: measure the jolt against gravity, so 9.8 means "one g" everywhere
@@ -499,12 +506,20 @@ main{
       // a sensor that is constantly noisy raises its own bar, so the globe does not shake by itself
       const thr = Math.max(18, noiseEma * 3);
       noiseEma += .004 * (Math.min(d, thr) - noiseEma);
-      if (d > thr){ const n = performance.now(); shakeStreak = (n - motionAt < 260) ? shakeStreak + 1 : 1; motionAt = n; motionPower = Math.max(motionPower, Math.min(1, .25 + (d - thr) / 50)); }
+      if (d > thr){
+        if (n < motionLockUntil){ motionLockUntil = n + 1500; shakeStreak = 0; }   // locked: only a quiet phone unlocks it
+        else { shakeStreak = (n - motionAt < 260) ? shakeStreak + 1 : 1; motionAt = n; joltAt = n; motionPower = Math.max(motionPower, Math.min(1, .25 + (d - thr) / 50)); }
+      }
     }
     lastAcc = {x, y, z};
   }
-  const motionActive = now => shakeStreak >= 3 && now - motionAt < 380;
-  function listenMotion(){ if (!motionOn){ window.addEventListener('devicemotion', onMotion); motionOn = true; } }
+  const motionActive = now => {
+    const on = shakeStreak >= 3 && now - motionAt < 380 && now >= motionLockUntil;
+    if (on){ if (!motionSince) motionSince = now; if (now - motionSince > 7000){ motionLockUntil = now + 1500; motionSince = 0; shakeStreak = 0; return false; } }
+    else motionSince = 0;
+    return on;
+  };
+  function listenMotion(){ if (!motionOn){ window.addEventListener('devicemotion', ev => { if (!tgMotion) onMotion(ev, 'dm'); }); motionOn = true; } }
   const needsPermission = !!(window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function');
   if (window.DeviceMotionEvent){
     listenMotion();                                   // silently does nothing until the browser allows the sensor
@@ -522,9 +537,9 @@ main{
   /* ---------- Title screen: PRESS START ---------- */
   const startEl = $('start'), appEl = $('app'), startLogo = $('startLogo');
   { const lg = document.querySelector('.logosvg'); if (lg) startLogo.innerHTML = lg.outerHTML.replace(/ id="(goldG|iceG|glowF)"/g, ' id="$1S"').replace(/url\(#(goldG|iceG|glowF)\)/g, 'url(#$1S)'); }
-  let started = false;
+  let started = false, startedAt = 0;
   function startGame(){
-    if (started) return; started = true;
+    if (started) return; started = true; startedAt = performance.now();
     if (needsPermission && coarse){                   // iPhone: this tap is the moment to ask for the motion sensor
       try { DeviceMotionEvent.requestPermission().then(r => { if (r === 'granted'){ listenMotion(); sensorBtn.hidden = true; } }).catch(() => {}); } catch (e) {}
     }
@@ -1154,7 +1169,7 @@ main{
       power += (tgt - power) * .18;
       E = .55 + 1.75 * power; lastInput = now;
       if (state !== 'shaking') beginShaking();
-      if (!mot && tick % Math.round(16 - 8 * power) === 0) vibrate(Math.round(10 + 18 * power));   // while shaking the phone itself: no buzz, it would shake the sensor
+      if (mot ? (tick % 30 === 0) : (tick % Math.round(16 - 8 * power) === 0)) vibrate(Math.round(10 + 18 * power));   // phone shake: a gentle pulse every half second, far apart from the sensor reading
       if (tick % Math.round(12 - 7 * power) === 0 && Math.random() < .8) sfxJingle(power);
     } else if (wasHeld){
       if (state === 'shaking'){ state = 'settling'; settleAt = now + 900; }
