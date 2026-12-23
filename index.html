@@ -231,6 +231,7 @@ main{
     <p class="sheethint">Нажми и держи картинку, чтобы сохранить её</p>
     <div class="sheetrow">
       <button class="chip" id="cardShare" type="button" hidden>Поделиться</button>
+      <button class="chip" id="cardExt" type="button" hidden>Скачать в браузере</button>
       <button class="chip" id="cardDl" type="button">Скачать</button>
       <button class="chip" id="cardClose" type="button">Закрыть</button>
     </div>
@@ -1405,14 +1406,17 @@ main{
     shareBtn.hidden = !(navigator.canShare && cardBlob && navigator.canShare({files:[new File([cardBlob], 'predskazanie-2027.png', {type:'image/png'})]}));
     cardLabel.textContent = 'Сохранить картинку';
   }
-  cardBtn.addEventListener('click', () => {
-    sfxPress();
-    // Telegram's built-in browser cannot save files: open the same card in the phone's own browser
-    if (TG && TG.initData && TG.openLink && lastShown >= 0){
-      try { TG.openLink(location.origin + location.pathname + '?card=' + lastShown); return; } catch (e) {}
-    }
-    cardLabel.textContent = 'Готовлю…'; snapReq = true;
-  });
+  cardBtn.addEventListener('click', () => { sfxPress(); cardLabel.textContent = 'Готовлю…'; snapReq = true; });
+  // Telegram's own browser cannot save files: show the card here, and offer to open it in the phone's browser
+  const inTG = !!(TG && TG.initData && TG.openLink);
+  const extBtn = $('cardExt');
+  if (inTG){
+    extBtn.hidden = false; dlBtn.hidden = true;
+    document.querySelector('.sheethint').textContent = 'Telegram не даёт скачивать файлы. Нажми «Скачать в браузере» или сделай скриншот';
+    extBtn.addEventListener('click', () => {
+      try { TG.openLink(location.origin + location.pathname + '?card=' + Math.max(0, lastShown)); } catch (e) {}
+    });
+  }
   closeBtn.addEventListener('click', () => { sheet.hidden = true; cardBtn.focus(); });
   sheet.addEventListener('click', e => { if (e.target === sheet) sheet.hidden = true; });
   addEventListener('keydown', e => { if (e.key === 'Escape' && !sheet.hidden) sheet.hidden = true; });
@@ -1422,7 +1426,7 @@ main{
     if (dls && cardBlob){
       try { await dls.save({filename:'predskazanie-2027.png', data:cardBlob}); return; } catch (e) { if (e && e.code === 'declined') return; }
     }
-    const a = document.createElement('a'); a.href = cardImg.src; a.download = 'predskazanie-2027.png';
+    const a = document.createElement('a'); a.href = cardBlob ? URL.createObjectURL(cardBlob) : cardImg.src; a.download = 'predskazanie-2027.png';
     document.body.appendChild(a); a.click(); a.remove();
   });
   shareBtn.addEventListener('click', async () => {
